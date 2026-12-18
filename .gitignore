@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.log
+
+# Local SAT question archive (server only)
+/data/*.jsonl
+
+# Account database, WAL files and private bootstrap credentials
+/private/
+*.sqlite*
+
+# Local deployment settings, credential slips, backups and crash dumps
+.env
+.env.*
+*.pem
+lead-activation.txt
+/backups/
+core
+core.[0-9]*

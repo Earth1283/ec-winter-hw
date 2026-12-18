@@ -1,0 +1,276 @@
+body:has(.workpad[open]) {
+  overflow: hidden;
+}
+.workpad {
+  width: min(1480px, 97vw);
+  height: 94dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  padding: 0;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  box-shadow: 0 16px 64px #08163233;
+}
+.workpad::backdrop {
+  background: #101c35a1;
+}
+.workGrid {
+  height: 100%;
+  display: grid;
+  grid-template-columns: clamp(265px, 26vw, 360px) minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.workHead,
+.workFoot,
+.workTools,
+.workActions,
+.textEntry,
+.toolList {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.workHead {
+  grid-column: 1/-1;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--edge);
+}
+.workHead h2 {
+  font-size: 18px;
+  margin-right: auto;
+}
+.workpad button {
+  min-width: 39px;
+  min-height: 39px;
+  font-size: 14px;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 5px;
+}
+.workpad button:disabled {
+  opacity: 0.35;
+}
+.workpad button:hover:not(:disabled),
+.workpad button[aria-pressed="true"],
+.workpad button[aria-expanded="true"] {
+  background: light-dark(#e9f0ff, #293f5d);
+  color: var(--blue);
+}
+.workQuestion {
+  grid-row: 2/5;
+  border-right: 1px solid var(--edge);
+  overflow: auto;
+  background: var(--bg);
+  min-width: 0;
+}
+.workQuestion summary {
+  padding: 19px 20px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.workQuestion > div {
+  padding: 0 20px 22px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.workQuestion .verona {
+  margin-top: 0;
+}
+.workQuestion .bonusPrompt {
+  font-weight: 600;
+}
+.workQuestion .equation {
+  font-size: 15px;
+}
+.workTools {
+  position: relative;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--edge);
+  min-width: 0;
+  z-index: 1;
+}
+.workTools .construction {
+  padding: 6px 10px;
+}
+.workDivider {
+  margin-left: auto;
+}
+.inkDot {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid #8b9bb960;
+}
+.toolMenu,
+.textEntry {
+  position: absolute;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+  box-shadow: 0 6px 28px #08142724;
+  padding: 15px;
+}
+.toolMenu {
+  width: min(440px, 96%);
+  top: calc(100% + 4px);
+  right: 2%;
+  max-height: min(56dvh, 490px);
+  overflow: auto;
+}
+.toolMenu b {
+  font-size: 14px;
+}
+.toolList {
+  margin: 6px 0 13px;
+  flex-wrap: wrap;
+}
+.toolList button {
+  padding: 5px 9px;
+  border: 1px solid var(--edge);
+  font-weight: 500;
+}
+.toolMenu label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  margin: 13px 0;
+}
+.toolMenu input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.toolMenu small {
+  font-size: 13px;
+  line-height: 1.4;
+  display: block;
+}
+.toolMenu > .link {
+  margin: 7px 0 0 auto;
+}
+.paperArea {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+.paperArea canvas {
+  display: block;
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.textEntry {
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(375px, 94%);
+  padding: 10px;
+}
+.textEntry input {
+  margin: 0;
+}
+.workFoot {
+  border-top: 1px solid var(--edge);
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.workFoot > span {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.toolHint {
+  line-height: 1.45;
+  margin-right: auto;
+}
+.toolHint b {
+  color: var(--ink);
+  margin-right: 5px;
+}
+@media (max-width: 929px) {
+  .workpad {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .workGrid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  .workQuestion {
+    grid-row: 2;
+    max-height: 25dvh;
+    border-right: 0;
+    border-bottom: 1px solid var(--edge);
+  }
+  .workQuestion summary {
+    padding: 10px 16px;
+  }
+  .workTools {
+    justify-content: space-between;
+  }
+}
+@media (max-width: 600px) {
+  .workTools,
+  .workHead,
+  .workFoot {
+    padding: 6px;
+    gap: 1px;
+  }
+  .workHead h2 {
+    font-size: 15px;
+    letter-spacing: -0.3px;
+  }
+  .workTools .construction span,
+  .workHead h2 svg,
+  .workDivider {
+    display: none;
+  }
+  .workTools .construction {
+    padding: 3px;
+    gap: 0;
+  }
+  .workTools button,
+  .workHead button,
+  .workFoot button {
+    min-width: 32px;
+    padding: 3px;
+  }
+  .workFoot {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .toolHint {
+    width: 100%;
+    font-size: 12px;
+    padding: 2px 6px;
+  }
+  .workActions {
+    margin-right: auto;
+  }
+  .toolMenu {
+    max-height: 52dvh;
+  }
+}
+@media (max-height: 520px) {
+  .toolMenu {
+    max-height: 46dvh;
+  }
+  .workQuestion[open] {
+    max-height: 18dvh;
+  }
+}

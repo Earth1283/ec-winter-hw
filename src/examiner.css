@@ -1,0 +1,254 @@
+@font-face {
+  font-family: Patrick;
+  src: url("@fontsource/patrick-hand/files/patrick-hand-latin-400-normal.woff2")
+    format("woff2");
+  font-display: swap;
+}
+.examiner {
+  --red: light-dark(#843c36, #e6aba4);
+  --rule: light-dark(#d3dfec, #3a4b61);
+  --line: 32px;
+}
+.examNav {
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+.examTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-bottom: 20px;
+  border-bottom: 2px solid var(--ink);
+}
+.examTitle p {
+  margin: 6px 0 0;
+}
+.scriptId {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--muted);
+}
+.desk {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 26px;
+  margin: 24px 0;
+  align-items: start;
+}
+.desk > article,
+.markSheet {
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: 0 4px 14px #14284406;
+  overflow: hidden;
+  min-width: 0;
+}
+.task,
+.markSheet {
+  padding: 24px 28px;
+}
+.task p {
+  color: var(--ink);
+  font:
+    500 19px/1.4 Source,
+    Georgia,
+    serif;
+  margin: 14px 0 0;
+}
+.task h2 {
+  font:
+    600 23px Source,
+    Georgia,
+    serif;
+}
+.manuscript {
+  position: relative;
+  isolation: isolate;
+  padding: var(--line) 34px var(--line) 60px;
+  background:
+    repeating-linear-gradient(
+      transparent 0 calc(var(--line) - 1px),
+      var(--rule) calc(var(--line) - 1px) var(--line)
+    ),
+    light-dark(#fffef9, #1d293b);
+  border-top: 1px solid var(--rule);
+}
+.manuscript:before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  left: 46px;
+  border-left: 1px solid light-dark(#e9b5ac, #844f54);
+}
+.manuscript p {
+  font:
+    400 23px/var(--line) Patrick,
+    cursive;
+  color: light-dark(#213964, #ccdfff);
+  margin: 0 0 var(--line);
+  overflow-wrap: anywhere;
+}
+.manuscript p:last-child {
+  margin: 0;
+}
+.typed p,
+:root[data-saver="On"] .manuscript p,
+:root[data-network="slow"]:not([data-saver="Off"]) .manuscript p {
+  font:
+    400 18px/var(--line) system-ui,
+    sans-serif;
+  color: var(--ink);
+}
+.paperFoot {
+  padding: 16px 24px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.desk .markSheet {
+  border-top: 3px solid var(--red);
+}
+.markSheet h2 {
+  font-size: 20px;
+}
+.markSheet .between b {
+  white-space: nowrap;
+  color: var(--red);
+}
+.markSheet p,
+.markSheet small {
+  margin: 6px 0 12px;
+  font-size: 14px;
+}
+.scoreKey,
+.comparison {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.scoreKey b {
+  color: var(--ink);
+}
+.markSheet fieldset,
+.criterion {
+  margin: 16px 0 0;
+  padding: 13px 0 0;
+  border: none;
+  border-top: 1px solid var(--edge);
+  min-width: 0;
+}
+.markSheet legend {
+  float: left;
+  padding: 0;
+  font-weight: 650;
+}
+.markSheet fieldset p {
+  clear: both;
+  padding-top: 4px;
+}
+.scores {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.scores label {
+  position: relative;
+  margin: 0;
+  cursor: pointer;
+}
+.scores input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  height: 100%;
+  cursor: pointer;
+}
+.scores span {
+  display: block;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  text-align: center;
+  line-height: 38px;
+  font-weight: 600;
+}
+.scores input:checked + span {
+  background: var(--ink);
+  color: var(--paper);
+}
+.scores label:hover span {
+  border-color: var(--ink);
+}
+.scores input:focus-visible + span {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+.markSheet .primary {
+  margin: 22px 0 12px;
+  width: 100%;
+}
+.markSheet small {
+  display: block;
+  margin: 0;
+  font-size: 13px;
+}
+.comparison {
+  color: var(--red);
+  margin-top: 6px;
+}
+.examExit {
+  margin-left: auto;
+}
+@media (max-width: 850px) {
+  .desk {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .examTitle h1 {
+    font-size: 32px;
+  }
+  .examTitle {
+    gap: 6px;
+  }
+  .scriptId {
+    font-size: 14px;
+  }
+}
+@media (max-width: 520px) {
+  .examiner {
+    --line: 29px;
+  }
+  .examTitle h1 {
+    font-size: 29px;
+  }
+  .task,
+  .markSheet {
+    padding: 18px;
+  }
+  .task .between {
+    flex-wrap: wrap;
+  }
+  .manuscript {
+    padding: var(--line) 14px var(--line) 29px;
+  }
+  .manuscript:before {
+    left: 20px;
+  }
+  .manuscript p:not(.typed p) {
+    font-size: 20px;
+  }
+  .paperFoot {
+    padding: 12px 16px;
+  }
+}
+:root[data-saver="On"] .examiner .task button,
+:root[data-network="slow"]:not([data-saver="Off"]) .examiner .task button {
+  display: none;
+}

@@ -1,0 +1,29 @@
+[Unit]
+Description=English C winter homework
+After=network.target
+ConditionPathExists=/opt/english-c/dist/index.html
+ConditionPathExists=/opt/english-c/data/english.jsonl
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/english-c
+Environment=NODE_ENV=production
+Environment=EC_PRIVATE=/var/lib/english-c
+Environment=PORT=9004
+ExecStart=/usr/bin/env node server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+User=english-c
+Group=english-c
+StateDirectory=english-c
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
