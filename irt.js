@@ -13,7 +13,39 @@ const grid = Array.from({ length: 141 }, (_, i) => {
   return { theta, p, hit: p.map(Math.log), miss: p.map((x) => Math.log1p(-x)) };
 });
 
-function observations(practice, bank) {
+const logWeights = new Float64Array(grid.length);
+const weights = new Float64Array(grid.length);
+const bankIndexCache = new WeakMap();
+
+function indexBank(bank) {
+  let indexed = bankIndexCache.get(bank);
+  if (indexed && indexed.size === bank.size) return indexed;
+  const byBandSkill = bands.map(() => ({
+    items: [],
+    skillMap: new Map(),
+    skills: [],
+  }));
+  for (const item of bank.values()) {
+    const skill = item.skillLower ?? item.skill.toLowerCase();
+    const bucket = byBandSkill[item.score_band - 1];
+    bucket.items.push({ id: item.id, skill });
+    let list = bucket.skillMap.get(skill);
+    if (!list) {
+      list = [];
+      bucket.skillMap.set(skill, list);
+    }
+    list.push(item.id);
+  }
+  for (const bucket of byBandSkill) {
+    bucket.skills = [...bucket.skillMap.entries()];
+    delete bucket.skillMap;
+  }
+  indexed = { size: bank.size, byBandSkill };
+  bankIndexCache.set(bank, indexed);
+  return indexed;
+}
+
+function observations(practice, bank, needUsed = true) {
   // Sessions are stored newest first, answers oldest first within each session.
   const used = new Set();
   const recent = [];
@@ -23,43 +55,74 @@ function observations(practice, bank) {
       const { id, correct } = session.answers[i];
       if (used.has(id)) continue;
       used.add(id);
-      const item = bank.get(id);
-      if (item && recent.length < windowSize) recent.push({ item, correct });
+      if (recent.length < windowSize) {
+        const item = bank.get(id);
+        if (item) {
+          recent.push({ item, correct });
+          if (!needUsed && recent.length === windowSize) {
+            return { used, recent };
+          }
+        }
+      }
     }
   }
   return { used, recent };
 }
 
-function estimate(recent, level) {
+function estimate(recent, level, wantSummary = true, wantPredicted = true) {
   const offset = level === "H" ? 1 : level === "S" ? -1 : 0;
   const prior = offset * Math.max(0, 1 - recent.length / 20);
-  const hits = bands.map(() => 0),
-    misses = bands.map(() => 0);
+  const hits = [0, 0, 0, 0, 0, 0, 0];
+  const misses = [0, 0, 0, 0, 0, 0, 0];
   for (const { item, correct } of recent) {
     const counts = correct ? hits : misses;
     counts[item.score_band - 1]++;
   }
-  const logWeights = grid.map(({ theta, hit, miss }) => {
+  let max = -Infinity;
+  for (let g = 0; g < grid.length; g++) {
+    const { theta, hit, miss } = grid[g];
     let logP = -0.5 * (theta - prior) ** 2;
     for (let i = 0; i < bands.length; i++)
       logP += hits[i] * hit[i] + misses[i] * miss[i];
-    return logP;
-  });
-  const max = Math.max(...logWeights);
-  const weights = logWeights.map((w) => Math.exp(w - max));
-  const sum = weights.reduce((a, b) => a + b, 0);
-  const expected = (fn) =>
-    grid.reduce((total, point, i) => total + weights[i] * fn(point), 0) / sum;
-  const theta = expected((point) => point.theta);
-  const sd = Math.sqrt(expected((point) => (point.theta - theta) ** 2));
-  const predicted = bands.map((_, i) => expected((point) => point.p[i]));
+    logWeights[g] = logP;
+    if (logP > max) max = logP;
+  }
+  let sum = 0;
+  for (let g = 0; g < grid.length; g++) {
+    const w = Math.exp(logWeights[g] - max);
+    weights[g] = w;
+    sum += w;
+  }
+  let theta;
+  let sd;
+  if (wantSummary) {
+    theta = 0;
+    for (let g = 0; g < grid.length; g++) theta += weights[g] * grid[g].theta;
+    theta /= sum;
+    let variance = 0;
+    for (let g = 0; g < grid.length; g++) {
+      const d = grid[g].theta - theta;
+      variance += weights[g] * d * d;
+    }
+    sd = Math.sqrt(variance / sum);
+  }
+  let predicted;
+  if (wantPredicted) {
+    predicted = [0, 0, 0, 0, 0, 0, 0];
+    for (let g = 0; g < grid.length; g++) {
+      const w = weights[g];
+      const p = grid[g].p;
+      for (let i = 0; i < bands.length; i++) predicted[i] += w * p[i];
+    }
+    for (let i = 0; i < bands.length; i++) predicted[i] /= sum;
+  }
   return { theta, sd, predicted };
 }
 
 export function report(practice, bank, level) {
-  const { recent } = observations(practice, bank);
+  const { recent } = observations(practice, bank, false);
   if (!recent.length) return null;
-  const { theta, sd } = estimate(recent, level);
+  const { theta, sd } = estimate(recent, level, true, false);
   return { theta, sd, responses: recent.length };
 }
 
@@ -80,27 +143,36 @@ function chooseBand(available, predicted, random) {
 }
 
 export function draw(practice, bank, level, random = Math.random) {
-  const { recent, used } = observations(practice, bank);
-  const buckets = bands.map(() => []);
-  for (const item of bank.values()) {
-    if (!used.has(item.id)) buckets[item.score_band - 1].push(item);
+  const { recent, used } = observations(practice, bank, true);
+  const { byBandSkill } = indexBank(bank);
+  const available = [];
+  for (const b of bands) {
+    if (byBandSkill[b - 1].items.some((entry) => !used.has(entry.id)))
+      available.push(b);
   }
-  const available = bands.filter((b) => buckets[b - 1].length);
   if (!available.length) return null;
-  const { predicted } = estimate(recent, level);
+  const { predicted } = estimate(recent, level, false, true);
   const band = chooseBand(available, predicted, random);
-  const pool = buckets[band - 1];
   // Among comparably difficult items, favor skills not seen recently.
-  const skill = (item) => item.skill.toLowerCase();
   const counts = new Map();
-  for (const { item } of recent.slice(0, 10)) {
-    const key = skill(item);
+  for (let i = 0; i < 10 && i < recent.length; i++) {
+    const { item } = recent[i];
+    const key = item.skillLower ?? item.skill.toLowerCase();
     counts.set(key, (counts.get(key) || 0) + 1);
   }
-  const groups = Map.groupBy(pool, skill);
-  const skills = [...groups.keys()];
-  const least = Math.min(...skills.map((key) => counts.get(key) || 0));
-  const candidates = skills.filter((key) => (counts.get(key) || 0) === least);
+  let least = Infinity;
+  const candidates = [];
+  for (const [skillKey, ids] of byBandSkill[band - 1].skills) {
+    const c = counts.get(skillKey) || 0;
+    if (c > least) continue;
+    const unused = ids.filter((id) => !used.has(id));
+    if (!unused.length) continue;
+    if (c < least) {
+      least = c;
+      candidates.length = 0;
+    }
+    candidates.push(unused);
+  }
   const pick = (list) => list[Math.floor(random() * list.length)];
-  return pick(groups.get(pick(candidates))).id;
+  return pick(pick(candidates));
 }

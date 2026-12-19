@@ -7,35 +7,54 @@ import { draw, report } from "./irt.js";
 import {
   accounts,
   goalFor,
+  loadPractice,
   savePractice,
   closeDatabase,
   ready,
 } from "./accounts.js";
 import express from "express";
 import fs from "node:fs";
+import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
+import {
+  gzipSync,
+  brotliCompressSync,
+  constants as zlibConstants,
+} from "node:zlib";
 
 if (!fs.existsSync(archive))
   throw Error("Missing English archive. Run npm run bundle or set EC_ARCHIVE.");
 if (!fs.existsSync("dist/index.html"))
   throw Error("Missing client assets. Run npm run build.");
 const bank = new Map();
-const seen = new Set();
-for (const line of fs.readFileSync(archive, "utf8").trim().split("\n")) {
-  const q = JSON.parse(line);
-  if (q.section !== "reading_and_writing") continue;
-  const fingerprint = [
-    q.stimulus_text,
-    q.stem_text,
-    ...q.choices.map((c) => c.content_text).sort(),
-  ]
-    .join("")
-    .replace(/\s/g, "");
-  if (seen.has(fingerprint)) continue;
-  seen.add(fingerprint);
-  if (!Number.isInteger(q.score_band) || q.score_band < 1 || q.score_band > 7)
-    throw Error("Missing IRT band for " + q.id);
-  bank.set(q.id, q);
+{
+  const seen = new Set();
+  for (const line of fs.readFileSync(archive, "utf8").trim().split("\n")) {
+    const q = JSON.parse(line);
+    if (q.section !== "reading_and_writing") continue;
+    const fingerprint = [
+      q.stimulus_text,
+      q.stem_text,
+      ...q.choices.map((c) => c.content_text).sort(),
+    ]
+      .join("")
+      .replace(/\s/g, "");
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    if (!Number.isInteger(q.score_band) || q.score_band < 1 || q.score_band > 7)
+      throw Error("Missing IRT band for " + q.id);
+    bank.set(q.id, {
+      id: q.id,
+      score_band: q.score_band,
+      skill: q.skill,
+      skillLower: q.skill.toLowerCase(),
+      passage: q.stimulus_html,
+      stem: q.stem_html,
+      choices: q.choices.map((c) => c.content_html),
+      key: q.answer_key.correct_answers[0],
+      explanation: q.answer_key.rationale_html,
+    });
+  }
 }
 if (!bank.size || (!production && bank.size < 80))
   throw Error("Insufficient English questions for this mode.");
@@ -70,12 +89,63 @@ app.use("/api", (req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
-app.use(compression({ threshold: 512 }));
+const assetCache = new Map();
+for (const name of fs.readdirSync("dist/assets")) {
+  const ext = path.extname(name);
+  if (ext !== ".js" && ext !== ".css") continue;
+  const raw = fs.readFileSync(path.join("dist/assets", name));
+  assetCache.set("/" + name, {
+    type:
+      ext === ".js"
+        ? "application/javascript; charset=utf-8"
+        : "text/css; charset=utf-8",
+    gz: gzipSync(raw),
+    gzTag: `"gz-${name}"`,
+    br: brotliCompressSync(raw, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+    }),
+    brTag: `"br-${name}"`,
+  });
+}
+app.use("/assets", (req, res, next) => {
+  if ((req.method !== "GET" && req.method !== "HEAD") || req.headers.range)
+    return next();
+  const asset = assetCache.get(req.path);
+  if (!asset) return next();
+  const accept = String(req.headers["accept-encoding"] || "");
+  let enc, buf, etag;
+  if (/\bbr\b/i.test(accept)) {
+    enc = "br";
+    buf = asset.br;
+    etag = asset.brTag;
+  } else if (/\bgzip\b/i.test(accept)) {
+    enc = "gzip";
+    buf = asset.gz;
+    etag = asset.gzTag;
+  } else {
+    return next();
+  }
+  res.set({
+    "Content-Type": asset.type,
+    "Content-Encoding": enc,
+    Vary: "Accept-Encoding",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    ETag: etag,
+  });
+  if (req.headers["if-none-match"] === etag) return res.status(304).end();
+  res.set("Content-Length", String(buf.length));
+  return req.method === "HEAD" ? res.end() : res.end(buf);
+});
 app.use(
   "/assets",
   express.static("dist/assets", { immutable: true, maxAge: "1y" }),
 );
-app.use(express.static("dist"));
+app.use(compression({ threshold: 512 }));
+const distStatic = express.static("dist");
+app.use((req, res, next) => {
+  if (req.path === "/api" || req.path.startsWith("/api/")) return next();
+  distStatic(req, res, next);
+});
 app.use(
   ["/api/staff/roster", "/api/staff/goals"],
   express.json({ limit: "2mb" }),
@@ -93,7 +163,7 @@ function seed() {
   const history = [20, 40, 20].map((size, index) => {
     const answers = Array.from({ length: size }, (_, i) => {
       const id = ids.shift();
-      const key = bank.get(id).answer_key.correct_answers[0];
+      const key = bank.get(id).key;
       const correct = i >= [2, 7, 5][index];
       return { id, correct, choice: correct ? key : key === "A" ? "B" : "A" };
     });
@@ -106,14 +176,14 @@ const details = (id, answer) => {
   const item = {
     id,
     skill: q.skill,
-    passage: q.stimulus_html,
-    stem: q.stem_html,
-    choices: q.choices.map((c) => c.content_html),
+    passage: q.passage,
+    stem: q.stem,
+    choices: q.choices,
   };
   if (answer)
     Object.assign(item, answer, {
-      key: q.answer_key.correct_answers[0],
-      explanation: q.answer_key.rationale_html,
+      key: q.key,
+      explanation: q.explanation,
     });
   return item;
 };
@@ -142,7 +212,10 @@ app.use("/api", (req, res, next) => {
   if (req.user) {
     if (req.user.role !== "student" && req.path !== "/state")
       return res.sendStatus(403);
-    req.practice = JSON.parse(req.user.practice);
+    req.practice =
+      req.user.role === "student"
+        ? loadPractice(req.user)
+        : { history: [], saved: [], active: null };
     return next();
   }
   const cookie = req.headers.cookie?.match(/(?:^|; )ecdraft=([a-f0-9-]+)/)?.[1];
@@ -187,8 +260,8 @@ app.post("/api/practice", (req, res) => {
   const { action, size, id, choice } = req.body;
   const a = s.active;
   const compact = Object.hasOwn(req.body, "revision");
-  const metadata = () => ({
-    goal: goalFor(req.user, s),
+  const metadata = (includeGoal = true) => ({
+    ...(includeGoal ? { goal: goalFor(req.user, s) } : {}),
     user: res.locals.profile,
   });
   const sync = () => res.json({ ...snapshot(s), ...metadata() });
@@ -209,30 +282,31 @@ app.post("/api/practice", (req, res) => {
       s.history.some((h) => h.answers.some((r) => r.id === id)) ||
       a?.answers.some((r) => r.id === id))
   ) {
-    s.saved = s.saved.includes(id)
+    const wasSaved = s.saved.includes(id);
+    s.saved = wasSaved
       ? s.saved.filter((x) => x !== id)
       : [id, ...s.saved];
-    delta = { type: "bookmark", id, saved: s.saved.includes(id) };
+    delta = { type: "bookmark", id, saved: !wasSaved };
   } else if (a && a.id === id) {
     if (
       action === "answer" &&
       !a.feedback &&
       ["A", "B", "C", "D"].includes(choice)
     ) {
+      const q = bank.get(id);
       a.feedback = {
         time: Date.now(),
         id,
         choice,
-        correct: choice === bank.get(id).answer_key.correct_answers[0],
+        correct: choice === q.key,
       };
       a.answers.push(a.feedback);
       if (req.user) recordResponse(s, a.feedback);
-      const q = bank.get(id);
       delta = {
         type: "feedback",
         answer: a.feedback,
-        key: q.answer_key.correct_answers[0],
-        explanation: q.answer_key.rationale_html,
+        key: q.key,
+        explanation: q.explanation,
       };
     } else if (action === "next" && a.feedback) {
       const bonus = activeBonus(a, s.history);
@@ -262,13 +336,16 @@ app.post("/api/practice", (req, res) => {
   if (req.user && delta.type === "item") s.issuedAt = Date.now();
   s.revision = randomUUID();
   if (req.user) savePractice(req.user, s);
-  if (compact)
+  if (compact) {
+    const includeGoal =
+      action === "start" || delta.type === "feedback" || delta.type === "done";
     return res.json({
       revision: s.revision,
       delta,
       bonus: activeBonus(s.active, s.history),
-      ...metadata(),
+      ...metadata(includeGoal),
     });
+  }
   return sync();
 });
 app.use((err, req, res, next) => {

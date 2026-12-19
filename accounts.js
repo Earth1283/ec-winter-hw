@@ -8,6 +8,7 @@ import path from "node:path";
 fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(path.join(folder, "english.sqlite"));
 db.exec(`PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
 PRAGMA foreign_keys=ON;
 PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS users(
@@ -25,8 +26,18 @@ CREATE TABLE IF NOT EXISTS goals(
 CREATE TABLE IF NOT EXISTS sessions(
  hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS user_sessions ON sessions(user_id);`);
-const sql = (s) => db.prepare(s);
+CREATE INDEX IF NOT EXISTS user_sessions ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+CREATE INDEX IF NOT EXISTS users_role ON users(role);`);
+const statements = new Map();
+const sql = (s) => {
+  let stmt = statements.get(s);
+  if (!stmt) {
+    stmt = db.prepare(s);
+    statements.set(s, stmt);
+  }
+  return stmt;
+};
 const random = () => randomBytes(24).toString("base64url");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const day = 86400000;
@@ -37,20 +48,40 @@ const usernameOf = (name) =>
     .replace(/[^\p{L}\p{N}]+/gu, ".")
     .replace(/^\.|\.$/g, "");
 const derive = promisify(scrypt);
+let hashing = 0;
+const hashQueue = [];
+async function deriveLimited(password, salt, p) {
+  if (hashing >= 2) await new Promise((resolve) => hashQueue.push(resolve));
+  hashing++;
+  try {
+    return await derive(password, salt, 64, {
+      N: 32768,
+      r: 8,
+      p,
+      maxmem: 64 * 1024 * 1024,
+    });
+  } finally {
+    hashing--;
+    hashQueue.shift()?.();
+  }
+}
 async function hashed(password, salt = random()) {
-  const key = await derive(password, salt, 64, {
-    N: 32768,
-    r: 8,
-    p: 3,
-    maxmem: 64 * 1024 * 1024,
-  });
-  return salt + ":" + key.toString("hex");
+  const key = await deriveLimited(password, salt, 1);
+  return "v2:" + salt + ":" + key.toString("hex");
 }
 async function verify(password, stored) {
-  const candidate = await hashed(password, stored?.split(":")[0]);
-  return (
-    !!stored && timingSafeEqual(Buffer.from(stored), Buffer.from(candidate))
-  );
+  if (!stored) {
+    await deriveLimited(password, random(), 1);
+    return false;
+  }
+  const parts = stored.split(":");
+  const v2 = parts[0] === "v2";
+  const salt = v2 ? parts[1] : parts[0];
+  const key = await deriveLimited(password, salt, v2 ? 1 : 3);
+  const candidate = (v2 ? "v2:" : "") + salt + ":" + key.toString("hex");
+  const a = Buffer.from(stored);
+  const b = Buffer.from(candidate);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 function transaction(fn) {
   db.exec("BEGIN IMMEDIATE");
@@ -111,9 +142,11 @@ const profile = ({ name, username, role }) => ({ name, username, role });
 const scopes = (u) => JSON.parse(u.groups_json);
 const groupsFor = (u) =>
   [u.level, u.section, u.room && "Homeroom " + u.room].filter(Boolean);
+const scopeSet = (u) => new Set(scopes(u));
+const visibleWith = (role, allowed, u) =>
+  role === "lead" || groupsFor(u).some((g) => allowed.has(g));
 const visible = (teacher, u) =>
-  teacher.role === "lead" ||
-  groupsFor(u).some((g) => scopes(teacher).includes(g));
+  teacher.role === "lead" || visibleWith(teacher.role, scopeSet(teacher), u);
 const error = (res, message, status = 400) => res.status(status).send(message);
 const attempts = new Map();
 function limited(req) {
@@ -131,8 +164,9 @@ function limited(req) {
   return over(req.ip, 300) || over(req.ip + "/" + digest(username), 15);
 }
 setInterval(() => {
-  for (const [k, v] of attempts) if (v.until < Date.now()) attempts.delete(k);
-  sql("DELETE FROM sessions WHERE expires<?").run(Date.now());
+  const now = Date.now();
+  for (const [k, v] of attempts) if (v.until < now) attempts.delete(k);
+  sql("DELETE FROM sessions WHERE expires<?").run(now);
 }, 60000).unref();
 const sessionName = production ? "__Host-ec_session" : "ec_session";
 const cookie = {
@@ -142,7 +176,8 @@ const cookie = {
   path: "/",
 };
 function revoke(req) {
-  sql("DELETE FROM sessions WHERE hash=?").run(req.sessionHash);
+  if (req.sessionHash)
+    sql("DELETE FROM sessions WHERE hash=?").run(req.sessionHash);
 }
 function issue(req, res, id) {
   revoke(req);
@@ -154,11 +189,78 @@ function issue(req, res, id) {
   );
   res.cookie(sessionName, token, { ...cookie, maxAge: 7 * day });
 }
+const staffCache = new Map();
+export function loadPractice(user) {
+  const row = sql("SELECT practice FROM users WHERE id=?").get(user.id);
+  return JSON.parse(row.practice);
+}
 export function savePractice(user, practice) {
   sql("UPDATE users SET practice=? WHERE id=?").run(
     JSON.stringify(practice),
     user.id,
   );
+  staffCache.delete(user.id);
+}
+function goalWindow(goal, now = Date.now()) {
+  const { assigned } = goal;
+  const end = goal.due ? Date.parse(goal.due + "T00:00:00Z") + day : Infinity;
+  const reference = new Date(Math.min(end - 1, now));
+  reference.setUTCHours(0, 0, 0, 0);
+  if (goal.kind === "Weekly")
+    reference.setUTCDate(
+      reference.getUTCDate() - ((reference.getUTCDay() + 6) % 7),
+    );
+  const start =
+    goal.kind === "Weekly" || goal.kind === "Daily"
+      ? Math.max(assigned, reference.getTime())
+      : assigned;
+  return { start, end };
+}
+function countGoalFromPractice(goal, practice, now = Date.now()) {
+  const { start, end } = goalWindow(goal, now);
+  let count = 0;
+  if (practice.active) {
+    for (const a of practice.active.answers) {
+      if (a.time >= start && a.time < end) count++;
+    }
+  }
+  for (const h of practice.history) {
+    const answers = h.answers;
+    if (!answers.length) continue;
+    const lastTime = answers[answers.length - 1].time;
+    if (h.time < start && lastTime < start) break;
+    if (lastTime < start) continue;
+    for (const a of answers) {
+      if (a.time >= start && a.time < end) count++;
+    }
+  }
+  return count;
+}
+function extractAnswerTimes(practice) {
+  let total = practice.active?.answers.length || 0;
+  for (const h of practice.history) total += h.answers.length;
+  const times = new Float64Array(total);
+  let idx = 0;
+  if (practice.active) {
+    for (const a of practice.active.answers) {
+      times[idx++] = Number.isFinite(a.time) ? a.time : NaN;
+    }
+  }
+  for (const h of practice.history) {
+    for (const a of h.answers) {
+      times[idx++] = Number.isFinite(a.time) ? a.time : NaN;
+    }
+  }
+  return times;
+}
+function countGoalFromTimes(goal, times, now = Date.now()) {
+  const { start, end } = goalWindow(goal, now);
+  let count = 0;
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i];
+    if (t >= start && t < end) count++;
+  }
+  return count;
 }
 export function goalFor(user, practice) {
   if (user?.role !== "student") return undefined;
@@ -166,28 +268,7 @@ export function goalFor(user, practice) {
     "SELECT kind,target,due,assigned,version FROM goals WHERE user_id=?",
   ).get(user.id);
   if (!goal) return null;
-  const { assigned } = goal;
-  const result = { ...goal };
-  const today = new Date();
-  const end = goal.due ? Date.parse(goal.due + "T00:00:00Z") + day : Infinity;
-  const reference = new Date(Math.min(end - 1, today.getTime()));
-  reference.setUTCHours(0, 0, 0, 0);
-  if (goal.kind === "Weekly")
-    reference.setUTCDate(
-      reference.getUTCDate() - ((reference.getUTCDay() + 6) % 7),
-    );
-  const start = ["Weekly", "Daily"].includes(goal.kind)
-    ? Math.max(assigned, reference.getTime())
-    : assigned;
-  result.count = [
-    ...practice.history,
-    ...(practice.active ? [practice.active] : []),
-  ].reduce(
-    (count, h) =>
-      count + h.answers.filter((a) => a.time >= start && a.time < end).length,
-    0,
-  );
-  return result;
+  return { ...goal, count: countGoalFromPractice(goal, practice) };
 }
 
 export function accounts(app, practiceReport) {
@@ -202,11 +283,13 @@ export function accounts(app, practiceReport) {
       ?.split(/;\s*/)
       .find((pair) => pair.startsWith(sessionName + "="))
       ?.slice(sessionName.length + 1);
-    req.sessionHash = digest(token || "");
-    req.user = sql(
-      "SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>?",
-    ).get(req.sessionHash, Date.now());
-    if (req.user) res.locals.profile = profile(req.user);
+    if (token) {
+      req.sessionHash = digest(token);
+      req.user = sql(
+        "SELECT u.id,u.username,u.name,u.role,u.password,u.code,u.expires,u.room,u.level,u.section,u.groups_json FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>?",
+      ).get(req.sessionHash, Date.now());
+      if (req.user) res.locals.profile = profile(req.user);
+    }
     next();
   });
   app.post("/api/logout", (req, res) => {
@@ -296,23 +379,52 @@ export function accounts(app, practiceReport) {
     next();
   });
   app.get("/api/staff", (req, res) => {
-    const roster = sql(
-      "SELECT id,name,username,room,section,level,practice FROM users WHERE role='student'",
-    )
-      .all()
-      .filter((u) => visible(req.user, u))
-      .map(({ id, practice, ...u }) => {
-        const s = JSON.parse(practice);
-        return {
-          ...u,
+    const now = Date.now();
+    const rows = sql(
+      "SELECT u.id,u.name,u.username,u.room,u.section,u.level,g.kind,g.target,g.due,g.assigned,g.version FROM users u LEFT JOIN goals g ON g.user_id=u.id WHERE u.role='student' AND (? = 1 OR EXISTS (SELECT 1 FROM json_each(?) j WHERE j.value = u.level OR j.value = u.section OR (u.room IS NOT NULL AND u.room != '' AND j.value = 'Homeroom ' || u.room)))",
+    ).all(req.user.role === "lead" ? 1 : 0, req.user.groups_json);
+    const roster = rows.map((row) => {
+      let summary = staffCache.get(row.id);
+      if (!summary || summary.level !== row.level) {
+        const s = JSON.parse(
+          sql("SELECT practice FROM users WHERE id=?").get(row.id).practice,
+        );
+        summary = {
+          level: row.level,
           reviewFlag: s.reviewFlag?.reviewed ? undefined : s.reviewFlag,
-          irt: practiceReport(s, u.level),
-          goal: goalFor({ id, role: "student" }, s),
+          irt: practiceReport(s, row.level),
           count:
             s.history.reduce((sum, h) => sum + h.size, 0) +
             (s.active?.answers.length || 0),
+          answerTimes: extractAnswerTimes(s),
         };
-      });
+        if (staffCache.size >= 5000 && !staffCache.has(row.id))
+          staffCache.delete(staffCache.keys().next().value);
+        staffCache.set(row.id, summary);
+      }
+      const goal =
+        row.kind === null
+          ? null
+          : {
+              kind: row.kind,
+              target: row.target,
+              due: row.due,
+              assigned: row.assigned,
+              version: row.version,
+              count: countGoalFromTimes(row, summary.answerTimes, now),
+            };
+      return {
+        name: row.name,
+        username: row.username,
+        room: row.room,
+        section: row.section,
+        level: row.level,
+        reviewFlag: summary.reviewFlag,
+        irt: summary.irt,
+        goal,
+        count: summary.count,
+      };
+    });
     const teachers =
       req.user.role === "lead"
         ? sql(
@@ -364,9 +476,11 @@ export function accounts(app, practiceReport) {
     const lookup = sql(
       "SELECT u.id,u.level,u.room,u.section,g.version FROM users u LEFT JOIN goals g ON u.id=g.user_id WHERE u.username=? AND u.role='student'",
     );
+    const allowed = scopeSet(req.user);
     for (const r of recipients) {
       const row = lookup.get(r.username);
-      if (!row || !visible(req.user, row)) return res.sendStatus(403);
+      if (!row || !visibleWith(req.user.role, allowed, row))
+        return res.sendStatus(403);
       if ((row.version || 0) !== r.version || (row.version && !replace))
         return error(
           res,
@@ -462,12 +576,13 @@ export function accounts(app, practiceReport) {
           return null;
         return { name, room, level, section: section || null };
       });
-    if (rows.some((r) => !r || !visible(req.user, r)))
+    const allowed = scopeSet(req.user);
+    if (rows.some((r) => !r || !visibleWith(req.user.role, allowed, r)))
       return error(res, "Check each row, section and your assigned groups.");
     const names = new Set(
       sql("SELECT name,room,level,section FROM users WHERE role='student'")
         .all()
-        .filter((u) => visible(req.user, u))
+        .filter((u) => visibleWith(req.user.role, allowed, u))
         .map((x) => x.name.toLowerCase()),
     );
     const duplicates = rows.filter(({ name }) => {
